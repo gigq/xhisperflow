@@ -118,6 +118,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>xhisperflow records microphone audio for dictation transcription.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>xhisperflow turns down Music, Spotify, Safari, and Chrome while you dictate when audio-duck-percent is set.</string>
 </dict>
 </plist>
 PLIST
