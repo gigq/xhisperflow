@@ -216,6 +216,25 @@ On both platforms, `floating-waveform` controls the HUD, and
 `waveform-gradient-start`/`waveform-gradient-end` accept quoted `#RRGGBB` colors.
 Existing `mac-*` waveform names are accepted for compatibility.
 
+`audio-duck-percent` turns down whatever is playing while you record and puts
+it back when recording stops or is cancelled. The value is how far to duck: `80`
+drops to 20% of the current volume, `100` silences it, and `0` (the default)
+leaves it alone. A volume you change by hand during a recording is kept rather
+than restored. Changes apply on the next recording.
+
+Where the default output has a volume control, the system volume is ducked:
+through CoreAudio on macOS and `wpctl` on Linux. On macOS outputs without one,
+such as most USB DACs and HDMI displays, xhisperflow instead turns down the apps
+doing the playing: Music and Spotify while they are playing, and any playing
+video or audio in Safari and Chrome tabs. macOS asks once per app whether
+xhisperflow may control it. The browsers also need "Allow JavaScript from Apple
+Events" switched on: in Safari under Settings > Developer (enable "Show features
+for web developers" under Advanced first), in Chrome under View > Developer.
+Media inside cross-origin frames, such as a YouTube player embedded on another
+site, is not reached. Scripting problems, such as a missing permission, are
+noted in `xhisperflow --log`. Linux outputs without a volume control are left
+as they are.
+
 `waveform-speech-gain` controls speech-driven bar height on both platforms.
 The default is `1.0`; use `1.5` for 50% more movement, `2.0` for double, or `0.0`
 for a flat baseline. Values from `0.0` to `4.0` are accepted; invalid or

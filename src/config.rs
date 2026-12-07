@@ -27,6 +27,7 @@ pub struct Config {
     pub non_ascii_default_delay_secs: f64,
     pub mac_hotkey: String,
     pub mac_cancel_hotkey: String,
+    pub audio_duck_percent: f32,
     pub floating_waveform: bool,
     pub waveform_speech_gain: f32,
     pub waveform_gradient_start: String,
@@ -52,6 +53,7 @@ impl Default for Config {
             non_ascii_default_delay_secs: 0.025,
             mac_hotkey: "alt+space".to_string(),
             mac_cancel_hotkey: "ctrl+shift".to_string(),
+            audio_duck_percent: 0.0,
             floating_waveform: true,
             waveform_speech_gain: 1.0,
             waveform_gradient_start: "#b58cff".to_string(),
@@ -148,6 +150,13 @@ impl Config {
                 }
                 "cancel-hotkey" => {
                     config.mac_cancel_hotkey = value;
+                }
+                "audio-duck-percent" => {
+                    if let Ok(percent) = value.trim_end_matches('%').trim().parse::<f32>() {
+                        if percent.is_finite() && (0.0..=100.0).contains(&percent) {
+                            config.audio_duck_percent = percent;
+                        }
+                    }
                 }
                 "floating-waveform" | "mac-floating-waveform" => {
                     if let Some(parsed) = parse_bool(&value) {
@@ -282,10 +291,31 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.mac_hotkey, "alt+space");
         assert_eq!(config.mac_cancel_hotkey, "ctrl+shift");
+        assert_eq!(config.audio_duck_percent, 0.0);
         assert!(config.floating_waveform);
         assert_eq!(config.waveform_speech_gain, 1.0);
         assert_eq!(config.waveform_gradient_start, "#b58cff");
         assert_eq!(config.waveform_gradient_end, "#d7e6ff");
+    }
+
+    #[test]
+    fn audio_duck_percent_accepts_zero_to_one_hundred_and_ignores_invalid_values() {
+        for (value, expected) in [
+            ("0", 0.0),
+            ("80", 80.0),
+            ("80%", 80.0),
+            ("\"62.5%\" # quieter", 62.5),
+            ("100", 100.0),
+        ] {
+            let config = Config::from_contents(&format!("audio-duck-percent : {value}"));
+            assert_eq!(config.audio_duck_percent, expected);
+        }
+        for invalid in ["-1", "100.5", "NaN", "inf", "loud", ""] {
+            let config = Config::from_contents(&format!(
+                "audio-duck-percent : 80\naudio-duck-percent : {invalid}"
+            ));
+            assert_eq!(config.audio_duck_percent, 80.0);
+        }
     }
 
     #[test]

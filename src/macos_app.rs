@@ -1,4 +1,5 @@
 use crate::app::{LOG_PATH, log_timed_step, post_process, sleep_secs, transcribe};
+use crate::audio_duck::AudioDuck;
 use crate::config::{Config, config_file_path, home_dir};
 use crate::waveform::{
     HUD_HEIGHT, HUD_WIDTH, LEVEL_HISTORY, SharedLevels, WaveformColor, WaveformMode, WaveformStyle,
@@ -161,6 +162,7 @@ struct MacApp {
     surface: Option<HudSurface>,
     levels: SharedLevels,
     recorder: Option<Recorder>,
+    audio_duck: Option<AudioDuck>,
     state: AppState,
     status: String,
     started_at: Option<Instant>,
@@ -269,6 +271,7 @@ impl MacApp {
             surface: None,
             levels: shared_levels(),
             recorder: None,
+            audio_duck: None,
             state: AppState::Idle,
             status: "Ready".to_string(),
             started_at: None,
@@ -450,6 +453,7 @@ impl MacApp {
         match Recorder::start(PathBuf::from(MAC_RECORDING_PATH), self.levels.clone()) {
             Ok(recorder) => {
                 self.recorder = Some(recorder);
+                self.audio_duck = AudioDuck::engage(self.config.audio_duck_percent);
                 self.state = AppState::Recording;
                 self.started_at = Some(Instant::now());
                 self.set_status("Recording");
@@ -471,6 +475,7 @@ impl MacApp {
     }
 
     fn stop_recording(&mut self) {
+        self.audio_duck = None;
         let Some(recorder) = self.recorder.take() else {
             self.state = AppState::Idle;
             self.set_status("Ready");
@@ -510,6 +515,7 @@ impl MacApp {
     }
 
     fn cancel_recording(&mut self) {
+        self.audio_duck = None;
         let Some(recorder) = self.recorder.take() else {
             if matches!(self.state, AppState::Transcribing | AppState::Pasting) {
                 self.set_status("Busy");
@@ -916,6 +922,8 @@ impl ApplicationHandler<UserEvent> for MacApp {
         if let Some(cancel_hotkey) = self.cancel_hotkey.and_then(MacHotKey::standard_hotkey) {
             let _ = self.hotkey_manager.unregister(cancel_hotkey);
         }
+        self.audio_duck = None;
+        AudioDuck::wait_for_restores();
         if let Some(recorder) = self.recorder.take() {
             let _ = recorder.stop();
         }

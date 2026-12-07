@@ -1,3 +1,4 @@
+use crate::audio_duck::AudioDuck;
 use crate::config::{Config, OutputMethod};
 use crate::daemon::{ClientCommand, WrapKey, is_running, send_command};
 #[cfg(target_os = "linux")]
@@ -148,8 +149,10 @@ fn start_recording(config: &Config) -> Result<()> {
     fs::write(RECORDING_PID_PATH, child.id().to_string())
         .context("failed to write recording pid")?;
 
+    let audio_duck = AudioDuck::engage(config.audio_duck_percent);
     let mut meter = LevelMeter::spawn(child.id(), config);
     let _ = wait_for_recording(child);
+    drop(audio_duck);
     meter.stop();
 
     if active_recording_pid().is_none() {

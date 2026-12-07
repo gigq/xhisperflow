@@ -1,4 +1,5 @@
 pub mod app;
+mod audio_duck;
 pub mod cleanup;
 mod cleanup_guard;
 pub mod config;

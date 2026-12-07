@@ -24,6 +24,10 @@ clipboard-restore-delay : 0.15
 non-ascii-initial-delay  : 0.15
 non-ascii-default-delay  : 0.025
 
+# Turn down whatever is playing while recording: the system volume, or on macOS
+# outputs without one (USB DACs, HDMI) Music, Spotify, Safari, and Chrome.
+audio-duck-percent : 0 # 0-100; 80 = drop to 20% of the current volume, 0 = off
+
 # Waveform HUD (macOS and Linux)
 floating-waveform       : true
 waveform-speech-gain    : 1.0 # 0.0-4.0; 1 = normal, 1.5 = 50% taller speech
