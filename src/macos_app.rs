@@ -14,11 +14,15 @@ use cocoa::appkit::{NSBackingStoreBuffered, NSColor, NSWindowStyleMask};
 use cocoa::base::{NO, YES, id, nil};
 #[allow(deprecated)]
 use cocoa::foundation::{NSPoint, NSRect, NSSize, NSString};
+use core_foundation::array::{CFArray, CFArrayRef};
+use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
 use core_foundation::runloop::CFRunLoop;
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventTapProxy, CGEventType, CallbackResult, EventField, KeyCode,
 };
+use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use enigo::{
     Direction::{Click, Press, Release},
@@ -66,7 +70,21 @@ type Boolean = u8;
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> Boolean;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementCopyAttributeValue(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        value: CFTypeRef,
+    ) -> i32;
+    fn AXValueGetValue(value: CFTypeRef, value_type: u32, out: *mut c_void) -> Boolean;
 }
+
+const K_AX_VALUE_CG_RECT_TYPE: u32 = 3;
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
@@ -693,6 +711,9 @@ impl MacApp {
     }
 
     fn ensure_modifier_event_tap_started(&mut self) {
+        if accessibility_permission_granted() {
+            start_skydive_click_watch();
+        }
         if self.modifier_tap_started
             || self.modifier_tap_starting
             || !self.modifier_tap_hotkeys.has_bindings()
@@ -2114,7 +2135,181 @@ fn append_log_line(message: &str) {
     }
 }
 
+// ChatGPT's Skydive bar shows a caret but never takes keyboard focus; it reads
+// real keystrokes through its own event tap and lets synthetic ones through to
+// the app underneath, so a simulated Cmd+V lands there. Insert through
+// Accessibility instead while its launcher is on screen.
+const SKYDIVE_BUNDLE_ID: &str = "com.openai.sky.dive";
+const SKYDIVE_LAUNCHER_TITLE: &str = "Skydive Launcher";
+
+fn running_app_pid(bundle_id: &str) -> Option<i32> {
+    unsafe {
+        let id_string = NSString::alloc(nil).init_str(bundle_id);
+        let apps: id = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationsWithBundleIdentifier: id_string
+        ];
+        let _: () = msg_send![id_string, release];
+        let count: usize = msg_send![apps, count];
+        if count == 0 {
+            return None;
+        }
+        let app: id = msg_send![apps, objectAtIndex: 0usize];
+        let pid: i32 = msg_send![app, processIdentifier];
+        Some(pid)
+    }
+}
+
+/// Owned AXUIElement or other CF value, released on drop.
+struct AxRef(CFTypeRef);
+
+impl Drop for AxRef {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+fn ax_attribute(element: CFTypeRef, name: &str) -> Option<AxRef> {
+    let name = CFString::new(name);
+    let mut value: CFTypeRef = std::ptr::null();
+    let err =
+        unsafe { AXUIElementCopyAttributeValue(element, name.as_concrete_TypeRef(), &mut value) };
+    (err == 0 && !value.is_null()).then(|| AxRef(value))
+}
+
+fn ax_string(element: CFTypeRef, name: &str) -> Option<String> {
+    let value = ax_attribute(element, name)?;
+    let string = unsafe { CFString::wrap_under_get_rule(value.0 as CFStringRef) };
+    Some(string.to_string())
+}
+
+fn ax_children(element: CFTypeRef, name: &str) -> Vec<AxRef> {
+    let Some(value) = ax_attribute(element, name) else {
+        return Vec::new();
+    };
+    let array: CFArray<CFTypeRef> = unsafe { CFArray::wrap_under_get_rule(value.0 as CFArrayRef) };
+    array
+        .iter()
+        .map(|child| {
+            unsafe { core_foundation::base::CFRetain(*child) };
+            AxRef(*child)
+        })
+        .collect()
+}
+
+fn find_text_area(element: CFTypeRef, depth: usize) -> Option<AxRef> {
+    if depth > 12 {
+        return None;
+    }
+    for child in ax_children(element, "AXChildren") {
+        if ax_string(child.0, "AXRole").as_deref() == Some("AXTextArea") {
+            return Some(child);
+        }
+        if let Some(found) = find_text_area(child.0, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn skydive_text_area() -> Option<AxRef> {
+    let pid = running_app_pid(SKYDIVE_BUNDLE_ID)?;
+    let app = AxRef(unsafe { AXUIElementCreateApplication(pid) });
+    let window = ax_children(app.0, "AXWindows")
+        .into_iter()
+        .find(|window| ax_string(window.0, "AXTitle").as_deref() == Some(SKYDIVE_LAUNCHER_TITLE))?;
+    find_text_area(window.0, 0)
+}
+
+fn ax_frame(element: CFTypeRef) -> Option<CGRect> {
+    let value = ax_attribute(element, "AXFrame")?;
+    let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
+    let ok = unsafe {
+        AXValueGetValue(
+            value.0,
+            K_AX_VALUE_CG_RECT_TYPE,
+            (&mut rect as *mut CGRect).cast(),
+        )
+    };
+    (ok != 0).then_some(rect)
+}
+
+/// Whether `point` is on the Skydive bar's pill (the text area's parent group,
+/// which also holds its placeholder and mic button).
+fn point_in_skydive_bar(point: CGPoint) -> bool {
+    let Some(field) = skydive_text_area() else {
+        return false;
+    };
+    let pill = ax_attribute(field.0, "AXParent")
+        .and_then(|scroll| ax_attribute(scroll.0, "AXParent"))
+        .and_then(|group| ax_frame(group.0))
+        .or_else(|| ax_frame(field.0));
+    pill.is_some_and(|rect| rect.contains(&point))
+}
+
+// The bar never takes keyboard focus, so nothing in Accessibility says whether
+// the caret is there. Use the last click instead: only a click on the bar
+// routes the next transcript into it.
+static LAST_CLICK_IN_SKYDIVE: AtomicBool = AtomicBool::new(false);
+
+fn start_skydive_click_watch() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        thread::spawn(|| {
+            let tap = CGEventTap::new(
+                CGEventTapLocation::Session,
+                CGEventTapPlacement::TailAppendEventTap,
+                CGEventTapOptions::ListenOnly,
+                vec![CGEventType::LeftMouseDown],
+                |_, _, event| {
+                    LAST_CLICK_IN_SKYDIVE
+                        .store(point_in_skydive_bar(event.location()), Ordering::Relaxed);
+                    CallbackResult::Keep
+                },
+            );
+            let Ok(tap) = tap else {
+                append_log_line("Skydive click watch could not install event tap");
+                return;
+            };
+            let Ok(loop_source) = tap.mach_port().create_runloop_source(0) else {
+                append_log_line("Skydive click watch could not attach run loop source");
+                return;
+            };
+            CFRunLoop::get_current().add_source(&loop_source, unsafe {
+                core_foundation::runloop::kCFRunLoopCommonModes
+            });
+            tap.enable();
+            CFRunLoop::run_current();
+        });
+    });
+}
+
+/// Inserts `text` at the Skydive bar's caret when the last click was on the bar.
+fn insert_into_skydive(text: &str) -> bool {
+    if !LAST_CLICK_IN_SKYDIVE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(field) = skydive_text_area() else {
+        return false;
+    };
+    let name = CFString::new("AXSelectedText");
+    let value = CFString::new(text);
+    let err = unsafe {
+        AXUIElementSetAttributeValue(
+            field.0,
+            name.as_concrete_TypeRef(),
+            value.as_concrete_TypeRef() as CFTypeRef,
+        )
+    };
+    append_log_line(&format!("Skydive bar insert: AX error {err}"));
+    err == 0
+}
+
 fn paste_text(config: &Config, text: &str) -> Result<()> {
+    if insert_into_skydive(text) {
+        return Ok(());
+    }
+
     let mut clipboard = Clipboard::new().context("failed to access clipboard")?;
     let saved = clipboard.get_text().ok();
     clipboard
