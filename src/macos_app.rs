@@ -645,9 +645,14 @@ impl MacApp {
             if visible {
                 position_hud_at_notch(window);
             }
-            window.set_visible(visible && self.config.floating_waveform);
-            if visible {
+            if visible && self.config.floating_waveform {
+                // winit's set_visible(true) calls makeKeyAndOrderFront, which takes
+                // key focus from non-activating panels (such as ChatGPT's floating
+                // bar), so the transcript would paste into the window beneath them.
+                order_hud_front_without_focus(window);
                 window.request_redraw();
+            } else {
+                window.set_visible(false);
             }
         }
     }
@@ -2505,6 +2510,25 @@ fn modifiers_from_event_flags(flags: CGEventFlags) -> Modifiers {
         mods |= Modifiers::SUPER;
     }
     mods
+}
+
+#[allow(deprecated, unexpected_cfgs)]
+fn order_hud_front_without_focus(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+
+    unsafe {
+        let view = handle.ns_view.as_ptr() as id;
+        let ns_window: id = msg_send![view, window];
+        if ns_window != nil {
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        }
+    }
 }
 
 fn position_hud_at_notch(window: &Window) {
